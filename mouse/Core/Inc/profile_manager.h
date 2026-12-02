@@ -14,7 +14,6 @@ void ProfileManager_Init(I2C_HandleTypeDef *i2c);
 void ProfileManager_Update(void); /* Existing display/config task: sole EEPROM owner. */
 void ProfileManager_OnFingerprintMatch(uint16_t id); /* Fingerprint task, nonblocking. */
 void ProfileManager_SetConfigurationMode(bool enabled);
-bool ProfileManager_IsConfigurationMode(void);
 bool ProfileManager_GetActive(UserProfile *profile);
 uint16_t ProfileManager_GetActiveId(void);
 bool ProfileManager_CanRegister(void);

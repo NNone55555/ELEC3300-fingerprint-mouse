@@ -5,7 +5,7 @@
             "name": "Flash active CMake target (ST-Link)",
             "type": "stlinkgdbtarget",
             "request": "launch",
-            "cwd": "${config:cmake.sourceDirectory}",
+            "cwd": "${workspaceFolder}",
             "deviceName": "STM32F103VET6",
             "deviceCore": "Cortex-M3",
             "preBuild": "",

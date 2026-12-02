@@ -75,6 +75,9 @@ if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/private/profile_key.h")
     message(FATAL_ERROR "Run python tools/provision_keys.py to create the EEPROM key.")
 endif()
 include(../shared/security.cmake)
+set(profile_journal_ld "${CMAKE_CURRENT_SOURCE_DIR}/cmake/profile_journal.ld")
+target_link_options(${CMAKE_PROJECT_NAME} PRIVATE "LINKER:-T,${profile_journal_ld}")
+set_property(TARGET ${CMAKE_PROJECT_NAME} APPEND PROPERTY LINK_DEPENDS "${profile_journal_ld}")
 
 # Add include paths
 target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE

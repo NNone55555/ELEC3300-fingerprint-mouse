@@ -185,9 +185,6 @@ static void Render(void)
             "CONFIGURATION\r\n====================================\r\nProfiles: %u/%u  EEPROM: "
             "%s\r\n",
             count, PROFILE_MAX_USERS, ProfileStorage_ErrorText(ProfileStorage_Status()));
-      if (count > PROFILE_MAX_USERS)
-        Print("Legacy profiles exceed the new two-user capacity. Delete one user before saving new "
-              "passwords.\r\n");
       if (ProfileStorage_Status() == STORAGE_IO_ERROR)
       {
         At24c02Diagnostic error = At24c02_GetDiagnostic();
@@ -1179,14 +1176,6 @@ void ConfigMenu_Init(void)
   const char *banner = "\r\nELEC3300 configuration ready: type config then Enter.\r\n"
                        "Password storage is encrypted.\r\n";
   (void)Console_Write(banner, strlen(banner));
-}
-bool ConfigMenu_Active(void)
-{
-  return state != MENU_NONE;
-}
-bool ConfigMenu_HasInput(void)
-{
-  return line_length != 0U;
 }
 void ConfigMenu_Poll(void)
 {

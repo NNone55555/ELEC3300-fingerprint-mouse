@@ -11,8 +11,8 @@
 #define WS2812B_BATTERY_LED_COUNT 3U
 #define WS2812B_PROFILE_LED_COUNT (WS2812B_LED_COUNT - WS2812B_BATTERY_LED_COUNT)
 
-/* 72 MHz / 90 = 800 kHz. Defaults meet the WS2812B V5 high/low windows.
- * See WS2812B.md before changing these for a different strip revision.
+/* 72 MHz / 90 = 800 kHz. Check the pulse limits for the strip revision
+ * before changing the compare values.
  */
 #ifndef WS2812B_ZERO_TICKS
 #define WS2812B_ZERO_TICKS 26U
@@ -37,30 +37,6 @@ typedef struct {
   uint32_t period_ms; /* One animation cycle, 100..60000 ms; lower = faster. */
 } WS2812B_Config;
 
-typedef enum {
-  WS2812B_UNINITIALIZED,
-  WS2812B_RESETTING,
-  WS2812B_IDLE,
-  WS2812B_PREPARING,
-  WS2812B_TRANSMITTING
-} WS2812B_State;
-
-typedef enum {
-  WS2812B_ERROR_NONE,
-  WS2812B_ERROR_HARDWARE_CONFIG,
-  WS2812B_ERROR_DMA_CONFLICT,
-  WS2812B_ERROR_DMA_START,
-  WS2812B_ERROR_DMA_TRANSFER,
-  WS2812B_ERROR_TIMEOUT
-} WS2812B_Error;
-
-typedef struct {
-  WS2812B_State state;
-  WS2812B_Error last_error; /* Sticky until successful reinitialization. */
-  uint32_t frames_completed;
-  uint32_t errors;
-} WS2812B_Status;
-
 /* Dedicated TIM1_CH1/PA8, linked to DMA1_Channel2. No heap or RTOS dependency.
  * Initialize once after CubeMX peripherals; only one task calls Update().
  */
@@ -78,7 +54,6 @@ HAL_StatusTypeDef WS2812B_SetMode(WS2812B_Mode mode);
  * Zero bars clears the indicator; low battery uses red instead of green.
  */
 void WS2812B_SetBatteryIndicator(uint8_t bars, bool low);
-WS2812B_Status WS2812B_GetStatus(void);
 
 /* Route the matching HAL callbacks here; these functions make no RTOS calls. */
 void WS2812B_OnPulseFinished(TIM_HandleTypeDef *timer);

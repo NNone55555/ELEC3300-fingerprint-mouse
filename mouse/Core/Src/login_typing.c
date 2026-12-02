@@ -11,6 +11,17 @@
 #define ENTER_USAGE 0x28U
 #define CAPS_LOCK_LED 0x02U
 
+typedef enum {
+  LOGIN_ARMED,
+  LOGIN_CLEAR_KEYS,
+  LOGIN_PRESS_KEY,
+  LOGIN_RELEASE_KEY,
+  LOGIN_SENT,
+  LOGIN_ABORT_RELEASE,
+  LOGIN_ABORTED,
+  LOGIN_INVALID_CONFIG
+} LoginState;
+
 /* Private RAM copy, cleared on completion/abort; never log or display it. */
 static char password[PROFILE_PASSWORD_MAX + 1U];
 static volatile LoginState state = LOGIN_ARMED;
@@ -188,16 +199,10 @@ bool Login_Service(void)
   return true;
 }
 
-LoginState Login_GetState(void)
-{
-  return state;
-}
-
 const char *Login_GetStatusText(void)
 {
   switch (state)
   {
-    case LOGIN_DISABLED: return "Credential: disabled";
     case LOGIN_ARMED: return "Credential: ready";
     case LOGIN_CLEAR_KEYS:
     case LOGIN_PRESS_KEY:

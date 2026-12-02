@@ -23,7 +23,7 @@ compile_commands.json
 mx.scratch
 *.log
 
-# Local login credential; never commit the real password.
+# Local AES keys
 /mouse/private/
 /shared/private/
 

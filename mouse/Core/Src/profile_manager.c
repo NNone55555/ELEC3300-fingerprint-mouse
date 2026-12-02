@@ -110,10 +110,6 @@ void ProfileManager_SetConfigurationMode(bool enabled)
   if (enabled)
     Login_Cancel();
 }
-bool ProfileManager_IsConfigurationMode(void)
-{
-  return configuration;
-}
 bool ProfileManager_GetActive(UserProfile *p)
 {
   if (!active_valid)

@@ -2,7 +2,7 @@
 #include "ws2812b.h"
 
 #ifndef BATTERY_POT_DEMO
-#define BATTERY_POT_DEMO 1 /* Uncomment this line for demo using potentiometer */
+#define BATTERY_POT_DEMO 1 /* 1 for the potentiometer, 0 for the battery divider. */
 #endif
 
 #define ADC_MAX_COUNT 4095U

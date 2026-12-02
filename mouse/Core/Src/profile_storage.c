@@ -9,6 +9,11 @@
 #define NONCE_OFFSET 52U
 #define TAG_OFFSET 64U
 #define SLOTS_BYTES (PROFILE_STORAGE_SLOTS * PROFILE_RECORD_BYTES)
+#define FLAG_OFFSET (PROFILE_STORAGE_BYTES - 1U)
+#define JOURNAL_PAGE 0x0807E800U /* Mouse Flash page 253, below the boot epoch journal. */
+#define JOURNAL_SLOT_MAGIC 0xA500U
+#define JOURNAL_PENDING ','
+#define JOURNAL_IDLE '.'
 
 typedef struct
 {
@@ -22,7 +27,7 @@ static Record records[PROFILE_STORAGE_SLOTS];
 static StorageResult storage_status = STORAGE_IO_ERROR;
 static uint32_t newest_sequence, nonce_counter;
 static const uint8_t migration_marker[8] = {'E','P','3','W','I','P','E','!'};
-static const uint8_t format_marker[8] = {'E','P','3','W','I','P','E','.'};
+static const uint8_t format_marker[8] = {'E','P','3','W','I','P','E',JOURNAL_IDLE};
 
 _Static_assert(PROFILE_STORAGE_BYTES == SLOTS_BYTES + sizeof(migration_marker), "Migration marker space");
 _Static_assert(PROFILE_STORAGE_BYTES <= AT24C02_SIZE - 32U, "Reserved EEPROM range");
@@ -149,6 +154,86 @@ static bool Decode(Record *record, const uint8_t *raw)
   return true;
 }
 
+/* The unused slot or durable journal preserves a complete record while this
+ * slot is invalid. The state in the authentication data is written last. */
+static bool CommitSlot(unsigned slot, const uint8_t raw[PROFILE_RECORD_BYTES])
+{
+  uint8_t body[PROFILE_RECORD_BYTES], verify[PROFILE_RECORD_BYTES];
+  memcpy(body, raw, sizeof(body));
+  body[3] = 0U;
+  unsigned address = slot * PROFILE_RECORD_BYTES;
+  return At24c02_WriteVerified(address + 3U, body + 3, 1U)
+         && At24c02_WriteVerified(address, body, sizeof(body))
+         && At24c02_Read(address, verify, sizeof(verify))
+         && memcmp(body, verify, sizeof(body)) == 0
+         && At24c02_WriteVerified(address + 3U, raw + 3, 1U);
+}
+
+static bool StageJournal(unsigned slot, const uint8_t raw[PROFILE_RECORD_BYTES])
+{
+  if (HAL_FLASH_Unlock() != HAL_OK)
+    return false;
+  FLASH_EraseInitTypeDef erase = {
+    .TypeErase = FLASH_TYPEERASE_PAGES, .PageAddress = JOURNAL_PAGE, .NbPages = 1U
+  };
+  uint32_t error;
+  bool ok = HAL_FLASHEx_Erase(&erase, &error) == HAL_OK;
+  for (unsigned i = 0; ok && i < PROFILE_RECORD_BYTES; i += 2U)
+  {
+    uint16_t value = U16(raw + i);
+    uint32_t address = JOURNAL_PAGE + 2U + i;
+    if (value != UINT16_MAX)
+      ok = HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, address, value) == HAL_OK;
+    ok = ok && *(const volatile uint16_t *)(uintptr_t)address == value;
+  }
+  uint16_t target = (uint16_t)(JOURNAL_SLOT_MAGIC | (slot << 4) | (0xFU ^ slot));
+  ok = ok && HAL_FLASH_Program(FLASH_TYPEPROGRAM_HALFWORD, JOURNAL_PAGE, target) == HAL_OK
+       && *(const volatile uint16_t *)(uintptr_t)JOURNAL_PAGE == target;
+  (void)HAL_FLASH_Lock();
+  return ok;
+}
+
+static bool SetJournalFlag(uint8_t flag)
+{
+  return At24c02_WriteVerified(FLAG_OFFSET, &flag, 1U);
+}
+
+static StorageResult RecoverJournal(uint8_t image[PROFILE_STORAGE_BYTES])
+{
+  const volatile uint16_t *journal = (const volatile uint16_t *)(uintptr_t)JOURNAL_PAGE;
+  uint16_t target = journal[0];
+  unsigned slot = (target >> 4) & 0xFU;
+  if (slot >= PROFILE_STORAGE_SLOTS ||
+      target != (JOURNAL_SLOT_MAGIC | (slot << 4) | (0xFU ^ slot)))
+    return STORAGE_JOURNAL_ERROR;
+
+  uint8_t raw[PROFILE_RECORD_BYTES];
+  for (unsigned i = 0; i < sizeof(raw); i += 2U)
+    Put16(raw + i, journal[1U + i / 2U]);
+  Record saved = {0};
+  bool valid = Header(raw, FORMAT_CURRENT) && Decode(&saved, raw);
+  uint32_t sequence = saved.sequence;
+  Crypto_Clear(&saved, sizeof(saved));
+  if (!valid)
+    return STORAGE_JOURNAL_ERROR;
+
+  uint8_t *old = image + slot * PROFILE_RECORD_BYTES;
+  if (memcmp(old, raw, sizeof(raw)) != 0)
+  {
+    bool old_valid = Header(old, FORMAT_CURRENT) && Decode(&saved, old);
+    bool stale = old_valid && (old[8] != raw[8] || !Newer(sequence, saved.sequence));
+    Crypto_Clear(&saved, sizeof(saved));
+    if (stale)
+      return STORAGE_JOURNAL_ERROR;
+    if (!CommitSlot(slot, raw))
+      return STORAGE_IO_ERROR;
+  }
+  if (!SetJournalFlag(JOURNAL_IDLE))
+    return STORAGE_IO_ERROR;
+  memcpy(old, raw, sizeof(raw));
+  return STORAGE_OK;
+}
+
 StorageResult ProfileStorage_Reload(void)
 {
   uint8_t image[PROFILE_STORAGE_BYTES];
@@ -160,11 +245,24 @@ StorageResult ProfileStorage_Reload(void)
     return storage_status = STORAGE_IO_ERROR;
   }
 
+  bool migrating = memcmp(image + SLOTS_BYTES, migration_marker, sizeof(migration_marker)) == 0;
+  bool initialized = memcmp(image + SLOTS_BYTES, format_marker, sizeof(format_marker)) == 0;
+  /* Only start replacing a live EEPROM record after this exact flag has
+   * been verified. An interrupted flag clear follows a verified commit. */
+  if (image[FLAG_OFFSET] == JOURNAL_PENDING &&
+      memcmp(image + SLOTS_BYTES, format_marker, sizeof(format_marker) - 1U) == 0)
+  {
+    StorageResult recovered = RecoverJournal(image);
+    if (recovered != STORAGE_OK)
+    {
+      Crypto_Clear(image, sizeof(image));
+      return storage_status = recovered;
+    }
+    initialized = true;
+  }
   bool current = false;
   for (unsigned i = 0; i < PROFILE_STORAGE_SLOTS; ++i)
     current |= Header(image + i * PROFILE_RECORD_BYTES, FORMAT_CURRENT);
-  bool migrating = memcmp(image + SLOTS_BYTES, migration_marker, sizeof(migration_marker)) == 0;
-  bool initialized = memcmp(image + SLOTS_BYTES, format_marker, sizeof(format_marker)) == 0;
   if (migrating && current)
   {
     Crypto_Clear(image, sizeof(image));
@@ -291,28 +389,28 @@ bool ProfileStorage_Pending(UserProfile *profile, ProfileRecordState *state)
     }
   return false;
 }
-static StorageResult Persist(unsigned slot, const UserProfile *profile, ProfileRecordState state)
+static StorageResult Persist(unsigned slot, const UserProfile *profile, ProfileRecordState state,
+                             bool use_journal)
 {
-  uint8_t raw[PROFILE_RECORD_BYTES], verify[PROFILE_RECORD_BYTES], invalid = 0;
+  uint8_t raw[PROFILE_RECORD_BYTES];
   if (!Encode(raw, profile, state, newest_sequence + 1U))
   {
     Crypto_Clear(raw, sizeof(raw));
     return storage_status = STORAGE_NONCE_ERROR;
   }
 
-  unsigned address = slot * PROFILE_RECORD_BYTES;
-  raw[3] = 0U;
-  bool ok = At24c02_WriteVerified(address + 3U, &invalid, 1U)
-            && At24c02_WriteVerified(address, raw, sizeof(raw))
-            && At24c02_Read(address, verify, sizeof(verify))
-            && memcmp(raw, verify, sizeof(raw)) == 0;
-  raw[3] = state; /* The authenticated state is committed last. */
-  ok = ok && At24c02_WriteVerified(address + 3U, raw + 3, 1U);
+  if (use_journal && !StageJournal(slot, raw))
+  {
+    Crypto_Clear(raw, sizeof(raw));
+    return storage_status = STORAGE_JOURNAL_ERROR;
+  }
+  bool ok = (!use_journal || SetJournalFlag(JOURNAL_PENDING))
+            && CommitSlot(slot, raw)
+            && (!use_journal || SetJournalFlag(JOURNAL_IDLE));
   StorageResult result = ok ? ProfileStorage_Reload() : (storage_status = STORAGE_IO_ERROR);
   if (result == STORAGE_OK && (!records[slot].latest || records[slot].state != state))
     result = storage_status = STORAGE_AUTH_ERROR;
   Crypto_Clear(raw, sizeof(raw));
-  Crypto_Clear(verify, sizeof(verify));
   return result;
 }
 
@@ -322,22 +420,23 @@ StorageResult ProfileStorage_Save(const UserProfile *profile, ProfileRecordState
     return STORAGE_INVALID;
   if (storage_status != STORAGE_OK)
     return storage_status;
-  unsigned distinct = 0;
-  bool existing = false;
+  unsigned existing = PROFILE_STORAGE_SLOTS;
   unsigned spare = PROFILE_STORAGE_SLOTS;
   for (unsigned i = 0; i < PROFILE_STORAGE_SLOTS; ++i)
   {
     if (records[i].latest)
     {
-      ++distinct;
-      existing |= records[i].profile.fingerprint_id == profile->fingerprint_id;
+      if (records[i].profile.fingerprint_id == profile->fingerprint_id)
+        existing = i;
     }
     else if (spare == PROFILE_STORAGE_SLOTS)
       spare = i;
   }
-  if ((!existing && distinct >= PROFILE_MAX_USERS) || spare == PROFILE_STORAGE_SLOTS)
-    return STORAGE_FULL;
-  return Persist(spare, profile, state);
+  if (spare < PROFILE_STORAGE_SLOTS)
+    return Persist(spare, profile, state, false);
+  if (existing < PROFILE_STORAGE_SLOTS)
+    return Persist(existing, profile, state, true);
+  return STORAGE_FULL;
 }
 
 StorageResult ProfileStorage_ClearPending(uint16_t id)
@@ -376,9 +475,9 @@ const char *ProfileStorage_ErrorText(StorageResult result)
 {
   static const char *const names[] = {
     "OK", "EEPROM I2C/write/readback error (retry storage)",
-    "Unrecognized allocation: write protected", "Profile storage full (maximum two users)",
+    "Unrecognized allocation: write protected", "Profile storage full (maximum three users)",
     "Invalid profile", "Profile not found", "Profile authentication failed",
-    "Flash nonce journal unavailable"
+    "Flash nonce journal unavailable", "Flash profile journal unavailable or invalid"
   };
   return (unsigned)result < sizeof(names) / sizeof(names[0]) ? names[result] : "Unknown storage error";
 }

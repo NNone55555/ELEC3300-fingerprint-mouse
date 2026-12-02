@@ -2,19 +2,6 @@
 #define LOGIN_TYPING_H
 
 #include <stdbool.h>
-#include <stdint.h>
-
-typedef enum {
-  LOGIN_DISABLED,
-  LOGIN_ARMED,
-  LOGIN_CLEAR_KEYS,
-  LOGIN_PRESS_KEY,
-  LOGIN_RELEASE_KEY,
-  LOGIN_SENT,
-  LOGIN_ABORT_RELEASE,
-  LOGIN_ABORTED,
-  LOGIN_INVALID_CONFIG
-} LoginState;
 
 /* Copies a validated 1..19-character alphanumeric password; ready USB required.
  * No caller buffer is retained. The profile
@@ -29,7 +16,6 @@ void Login_Cancel(void);
  */
 bool Login_Service(void);
 void Login_OnUsbUnavailable(void);
-LoginState Login_GetState(void);
 const char *Login_GetStatusText(void);
 
 #endif

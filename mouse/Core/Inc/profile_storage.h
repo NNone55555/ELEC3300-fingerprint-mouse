@@ -3,13 +3,13 @@
 #include "user_profile.h"
 #include "at24c02.h"
 
-/* Three encrypted 72-byte records (two users and one copy-on-write spare).
- * Bytes 216..223 journal the one-time plaintext migration. Preserve 224..255.
+/* Three encrypted 72-byte records. A Flash journal protects full-slot updates.
+ * Bytes 216..223 hold migration and recovery flags. Preserve 224..255.
  */
 #define PROFILE_RECORD_BYTES 72U
 #define PROFILE_STORAGE_BYTES 224U
 #define PROFILE_STORAGE_SLOTS (PROFILE_STORAGE_BYTES / PROFILE_RECORD_BYTES)
-#define PROFILE_MAX_USERS (PROFILE_STORAGE_SLOTS - 1U)
+#define PROFILE_MAX_USERS PROFILE_STORAGE_SLOTS
 
 typedef enum
 {
@@ -26,7 +26,8 @@ typedef enum
   STORAGE_INVALID,
   STORAGE_NOT_FOUND,
   STORAGE_AUTH_ERROR,
-  STORAGE_NONCE_ERROR
+  STORAGE_NONCE_ERROR,
+  STORAGE_JOURNAL_ERROR
 } StorageResult;
 
 StorageResult ProfileStorage_Init(I2C_HandleTypeDef *i2c);

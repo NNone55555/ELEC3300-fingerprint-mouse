@@ -22,6 +22,14 @@ _Static_assert(BUFFER_SLOTS <= UINT16_MAX, "DMA length exceeds HAL limit");
 _Static_assert(WS2812B_ZERO_TICKS > 0U && WS2812B_ZERO_TICKS < WS2812B_ONE_TICKS
                && WS2812B_ONE_TICKS < PERIOD_TICKS, "Invalid PWM duties");
 
+typedef enum {
+  WS2812B_UNINITIALIZED,
+  WS2812B_RESETTING,
+  WS2812B_IDLE,
+  WS2812B_PREPARING,
+  WS2812B_TRANSMITTING
+} WS2812B_State;
+
 /* HAL's uint32_t* parameter is an address: the linked DMA transfers halfwords. */
 _Alignas(4) static uint16_t pwm_buffer[BUFFER_SLOTS];
 static TIM_HandleTypeDef *strip_timer;
@@ -31,9 +39,6 @@ static bool battery_low;
 static uint32_t revision = 1U;
 static uint32_t submitted_revision;
 static volatile WS2812B_State state;
-static volatile WS2812B_Error last_error;
-static volatile uint32_t frames_completed;
-static volatile uint32_t errors;
 static volatile uint32_t reset_started;
 static uint32_t transfer_started;
 static uint32_t last_frame;
@@ -87,19 +92,15 @@ static bool HardwareIsValid(TIM_HandleTypeDef *timer)
 }
 
 /* Called with interrupts masked, including from the matching DMA callback. */
-static void StopAndReset(WS2812B_Error error)
+static void StopAndReset(bool retry)
 {
   /* GPIO LOW is explicit: stopping advanced-timer PWM alone may leave AF Hi-Z. */
   ConfigureOutput(GPIO_MODE_OUTPUT_PP);
   (void)HAL_TIM_PWM_Stop_DMA(strip_timer, TIM_CHANNEL_1);
   __HAL_DMA_DISABLE(strip_timer->hdma[TIM_DMA_ID_CC1]);
   __HAL_TIM_SET_COMPARE(strip_timer, TIM_CHANNEL_1, 0U);
-  if (error != WS2812B_ERROR_NONE)
-  {
-    last_error = error;
-    ++errors;
+  if (retry)
     submitted_revision = revision - 1U; /* Retry this static frame after reset. */
-  }
   reset_started = HAL_GetTick();
   state = WS2812B_RESETTING;
 }
@@ -109,18 +110,12 @@ HAL_StatusTypeDef WS2812B_Init(TIM_HandleTypeDef *timer)
   if (state == WS2812B_TRANSMITTING || state == WS2812B_PREPARING)
     return HAL_BUSY;
   if (!HardwareIsValid(timer))
-  {
-    last_error = WS2812B_ERROR_HARDWARE_CONFIG;
-    ++errors;
     return HAL_ERROR;
-  }
   uint32_t interrupt_state = __get_PRIMASK();
   __disable_irq();
   strip_timer = timer;
   ConfigureOutput(GPIO_MODE_OUTPUT_PP);
   /* Prefix/reset slots are zero-initialized and never written by EncodeFrame. */
-  frames_completed = errors = 0U;
-  last_error = WS2812B_ERROR_NONE;
   submitted_revision = revision - 1U;
   phase = 0U;
   phase_remainder = 0U;
@@ -256,7 +251,7 @@ void WS2812B_Update(void)
   bool low = battery_low;
   uint32_t current_revision = revision;
   if (state == WS2812B_TRANSMITTING && (uint32_t)(now - transfer_started) >= DMA_TIMEOUT_MS)
-    StopAndReset(WS2812B_ERROR_TIMEOUT);
+    StopAndReset(true);
   if (state == WS2812B_RESETTING && (uint32_t)(now - reset_started) >= RESET_GUARD_MS)
     state = WS2812B_IDLE;
   bool ready = state == WS2812B_IDLE;
@@ -293,8 +288,6 @@ void WS2812B_Update(void)
   {
     /* Do not abort/reprogram DMA1_Channel2 if SPI1 RX is using it. */
     ConfigureOutput(GPIO_MODE_OUTPUT_PP);
-    last_error = WS2812B_ERROR_DMA_CONFLICT;
-    ++errors;
     reset_started = now;
     state = WS2812B_RESETTING;
     __set_PRIMASK(interrupt_state);
@@ -313,7 +306,7 @@ void WS2812B_Update(void)
   state = WS2812B_TRANSMITTING;
   if (HAL_TIM_PWM_Start_DMA(strip_timer, TIM_CHANNEL_1,
                             (const uint32_t *)pwm_buffer, BUFFER_SLOTS) != HAL_OK)
-    StopAndReset(WS2812B_ERROR_DMA_START);
+    StopAndReset(true);
   else
   {
     __HAL_DMA_DISABLE_IT(strip_timer->hdma[TIM_DMA_ID_CC1], DMA_IT_HT);
@@ -330,10 +323,7 @@ void WS2812B_OnPulseFinished(TIM_HandleTypeDef *timer)
   uint32_t interrupt_state = __get_PRIMASK();
   __disable_irq();
   if (state == WS2812B_TRANSMITTING)
-  {
-    ++frames_completed;
-    StopAndReset(WS2812B_ERROR_NONE);
-  }
+    StopAndReset(false);
   __set_PRIMASK(interrupt_state);
 }
 
@@ -344,15 +334,6 @@ void WS2812B_OnTimerError(TIM_HandleTypeDef *timer)
   uint32_t interrupt_state = __get_PRIMASK();
   __disable_irq();
   if (state == WS2812B_TRANSMITTING)
-    StopAndReset(WS2812B_ERROR_DMA_TRANSFER);
+    StopAndReset(true);
   __set_PRIMASK(interrupt_state);
-}
-
-WS2812B_Status WS2812B_GetStatus(void)
-{
-  uint32_t interrupt_state = __get_PRIMASK();
-  __disable_irq();
-  WS2812B_Status status = {state, last_error, frames_completed, errors};
-  __set_PRIMASK(interrupt_state);
-  return status;
 }

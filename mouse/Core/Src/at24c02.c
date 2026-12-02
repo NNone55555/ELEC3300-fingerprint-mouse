@@ -20,8 +20,7 @@ At24c02Diagnostic At24c02_GetDiagnostic(void)
 {
   return diagnostic;
 }
-/* Restored from the working EEPROM test in commit e7503f3.
- * ES0340 section 2.3.9: FSMC/NADV conflicts with I2C1 SDA on PB7.
+/* ES0340 section 2.3.9: FSMC/NADV conflicts with I2C1 SDA on PB7.
  * The display/config task is the sole LCD and EEPROM owner. No other task
  * or ISR may access the FSMC LCD while an EEPROM operation is in progress.
  * Never mask interrupts here: USB, fingerprint and HAL TIM4 must keep running.
